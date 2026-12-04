@@ -2,6 +2,11 @@ name: MEGA to Google Drive Transfer
 
 on:
   workflow_dispatch:
+    inputs:
+      reset:
+        description: 'Reset progress - purani state archive karke fresh start (data delete NAHI hota)'
+        type: boolean
+        default: false
   schedule:
     - cron: '*/15 * * * *'
 
@@ -15,6 +20,7 @@ permissions:
 
 jobs:
   transfer:
+    if: ${{ !inputs.reset }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
 
@@ -209,3 +215,63 @@ jobs:
           GH_TOKEN: ${{ secrets.GH_PAT }}
           MEGA_LINKS: ${{ secrets.MEGA_LINKS }}
         run: python auto_trigger.py
+
+  reset:
+    if: ${{ inputs.reset }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: true
+
+      - name: Archive state and reset progress
+        run: |
+          python - <<'PYEOF'
+          import json, os, shutil, datetime
+          today = datetime.date.today().isoformat()
+          def archive_name(path):
+              stem = path[:-5] if path.endswith('.json') else path
+              base = f"{stem}_archive_{today}.json"
+              if not os.path.exists(base):
+                  return base
+              i = 2
+              while os.path.exists(f"{stem}_archive_{today}_{i}.json"):
+                  i += 1
+              return f"{stem}_archive_{today}_{i}.json"
+          fresh = {
+              'completed_links.json': {"folders": {}, "completed": [], "current_folder": None,
+                  "oversized": {"total": 0, "done": 0, "status": "completed", "items": []}},
+              'chunks_history.json': {"videos": []},
+          }
+          for path, empty in fresh.items():
+              if os.path.exists(path):
+                  dest = archive_name(path)
+                  shutil.copyfile(path, dest)
+                  print(f"archived {path} -> {dest}")
+              with open(path, 'w') as f:
+                  json.dump(empty, f, indent=2)
+              print(f"fresh state written: {path}")
+          if os.path.exists('.transfer-done'):
+              os.remove('.transfer-done')
+              print("removed .transfer-done marker")
+          t = {}
+          if os.path.exists('trigger_status.json'):
+              t = json.load(open('trigger_status.json'))
+          t['trigger'] = 1
+          with open('trigger_status.json', 'w') as f:
+              json.dump(t, f, indent=2)
+          print("trigger set to 1 (ON) - fresh transfers next run se shuru honge")
+          PYEOF
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add -A
+          if ! git diff --staged --quiet; then
+            git commit -m "Reset progress: state archived, fresh start [skip ci]"
+            git push
+            echo "Reset complete - archive safe hai, kuch delete nahi hua."
+          else
+            echo "Nothing changed."
+          fi
