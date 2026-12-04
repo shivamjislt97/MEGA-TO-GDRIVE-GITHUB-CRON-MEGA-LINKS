@@ -1,0 +1,8 @@
+{
+  "_comment_1": "TRIGGER STATUS - poore transfer system ka ON/OFF switch",
+  "_comment_2": "trigger = 1 -> ON : cron aur auto-trigger chalega, transfers hote rahenge",
+  "_comment_3": "trigger = 0 -> OFF : sab ruka rahega. FORCE STOP ke liye bhi bas yahi 0 kar do",
+  "_comment_4": "AUTO-OFF: saare transfer complete hote hi ye value KHUD 0 ho jayegi",
+  "_comment_5": "Dobara chalana ho to bas is value ko 1 karke commit kar do - koi aur setting nahi chahiye",
+  "trigger": 1
+}

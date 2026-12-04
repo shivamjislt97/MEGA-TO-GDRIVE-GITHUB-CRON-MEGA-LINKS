@@ -62,29 +62,32 @@ jobs:
           )
           echo "all_done=$ALL_DONE" >> "$GITHUB_OUTPUT"
           echo "All transfers complete: $ALL_DONE"
+          TRIGGER_ON=$(python -c "import json; print('true' if int(json.load(open('trigger_status.json')).get('trigger', 1)) == 1 else 'false')" 2>/dev/null || echo "true")
+          echo "trigger_on=$TRIGGER_ON" >> "$GITHUB_OUTPUT"
+          echo "Trigger ON: $TRIGGER_ON (trigger_status.json)"
 
       - name: Set up Python
-        if: steps.guard.outputs.all_done != 'true'
+        if: steps.guard.outputs.trigger_on == 'true' && steps.guard.outputs.all_done != 'true'
         uses: actions/setup-python@v5
         with:
           python-version: '3.11'
 
       - name: Install megatools
-        if: steps.guard.outputs.all_done != 'true'
+        if: steps.guard.outputs.trigger_on == 'true' && steps.guard.outputs.all_done != 'true'
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y megatools -qq
 
       - name: Install mega.py
-        if: steps.guard.outputs.all_done != 'true'
+        if: steps.guard.outputs.trigger_on == 'true' && steps.guard.outputs.all_done != 'true'
         run: pip install async-mega.py --break-system-packages -q
 
       - name: Install rclone
-        if: steps.guard.outputs.all_done != 'true'
+        if: steps.guard.outputs.trigger_on == 'true' && steps.guard.outputs.all_done != 'true'
         run: curl -s https://rclone.org/install.sh | sudo bash
 
       - name: Debug rclone config
-        if: steps.guard.outputs.all_done != 'true'
+        if: steps.guard.outputs.trigger_on == 'true' && steps.guard.outputs.all_done != 'true'
         run: |
           echo "=== rclone version ==="
           rclone version
@@ -94,7 +97,7 @@ jobs:
           rclone lsd gdrive:MEGA_Transfer/ 2>&1 || echo "WARNING: gdrive remote not accessible - check RCLONE_CONF secret"
 
       - name: Run transfer
-        if: steps.guard.outputs.all_done != 'true'
+        if: steps.guard.outputs.trigger_on == 'true' && steps.guard.outputs.all_done != 'true'
         env:
           MEGA_LINKS: ${{ secrets.MEGA_LINKS }}
           RCLONE_CONF: ${{ secrets.RCLONE_CONF }}
@@ -109,12 +112,12 @@ jobs:
           retention-days: 90
 
       - name: Install ffmpeg
-        if: steps.guard.outputs.all_done != 'true'
+        if: steps.guard.outputs.trigger_on == 'true' && steps.guard.outputs.all_done != 'true'
         run: sudo apt-get update -q && sudo apt-get install -y -q ffmpeg
 
       - name: Process oversized videos
         id: oversized
-        if: steps.guard.outputs.all_done != 'true'
+        if: steps.guard.outputs.trigger_on == 'true' && steps.guard.outputs.all_done != 'true'
         env:
           GH_TOKEN: ${{ secrets.GH_PAT }}
         run: python oversized_processor.py
@@ -143,14 +146,65 @@ jobs:
           git add completed_links.json 2>/dev/null || true
           [ -f chunks_history.json ] && git add chunks_history.json || true
           [ -f .transfer-done ] && git add .transfer-done || true
+          [ -f trigger_status.json ] && git add trigger_status.json || true
           if ! git diff --staged --quiet; then
             git commit -m "update state [skip ci]"
           fi
           git pull --rebase origin main || true
           git push || echo "git push failed (non-fatal)"
 
+
+      - name: Sync trigger status (auto-off when complete)
+        if: always()
+        run: |
+          DONE=$(python - <<'PYEOF2'
+          import json, os
+          def is_done():
+              if os.path.exists('.transfer-done'):
+                  return True
+              try:
+                  d = json.load(open('completed_links.json'))
+              except Exception:
+                  return False
+              if not d.get('folders'):
+                  return False
+              for f in d.get('folders', {}).values():
+                  if f.get('status') != 'completed' or f.get('done', 0) < f.get('total', 0):
+                      return False
+              ov = d.get('oversized', [])
+              if isinstance(ov, dict):
+                  if ov.get('status') != 'completed':
+                      return False
+              elif ov:
+                  return False
+              try:
+                  ch = json.load(open('chunks_history.json'))
+              except Exception:
+                  return True
+              for v in ch.get('videos', []):
+                  if v.get('status') not in ('gdrive_uploaded', 'done'):
+                      return False
+              return True
+          print('true' if is_done() else 'false')
+          PYEOF2
+          )
+          if [ "$DONE" = "true" ]; then
+            python -c "import json; t=json.load(open('trigger_status.json')); t['trigger']=0; json.dump(t, open('trigger_status.json','w'), indent=2)"
+            echo "All transfers complete - trigger status set to 0 (OFF)"
+            git config user.name "github-actions[bot]"
+            git config user.email "github-actions[bot]@users.noreply.github.com"
+            git add trigger_status.json
+            if ! git diff --staged --quiet; then
+              git commit -m "auto-off: transfers complete, trigger=0 [skip ci]"
+              git pull --rebase origin main || true
+              git push || echo "trigger push failed (non-fatal)"
+            fi
+          else
+            echo "Transfers not complete yet - trigger unchanged"
+          fi
+
       - name: Auto-trigger next if files remain
-        if: (success() || failure()) && steps.guard.outputs.all_done != 'true'
+        if: (success() || failure()) && steps.guard.outputs.trigger_on == 'true' && steps.guard.outputs.all_done != 'true'
         env:
           GH_TOKEN: ${{ secrets.GH_PAT }}
           MEGA_LINKS: ${{ secrets.MEGA_LINKS }}

@@ -46,6 +46,16 @@ def fmt_size(b):
     return f"{b:.1f} PB"
 
 
+def pbar(pct, width=20):
+    """Text progress bar for the Actions log, e.g. [########............] 40%"""
+    try:
+        pct = max(0.0, min(100.0, float(pct)))
+    except Exception:
+        pct = 0.0
+    filled = int(pct * width / 100)
+    return "[" + "#" * filled + "." * (width - filled) + "] " + f"{pct:.0f}%"
+
+
 def timestamp():
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
@@ -186,7 +196,7 @@ def download_chunk(raw_url, aes_key_hex, iv_nonce_hex, start_byte, end_byte, out
                             percent = downloaded * 100 / total_size
                             speed = downloaded / elapsed if elapsed > 0 else 0
                             log(
-                                f"  DOWNLOAD: {fmt_size(downloaded)} / {fmt_size(total_size)} "
+                                f"  DOWNLOAD: {pbar(percent)} {fmt_size(downloaded)} / {fmt_size(total_size)} "
                                 f"({percent:.0f}%) @ {fmt_size(speed)}/s "
                                 f"| Quota: {fmt_size(downloaded)}/{fmt_size(QUOTA_LIMIT)}",
                             )
@@ -522,9 +532,13 @@ def upload_to_gdrive(filepath, target_folder):
             err_tail.append(line[-300:])
             if len(err_tail) > 5:
                 err_tail.pop(0)
-            m = re.search(r'Transferred:\s+([\d.]+\s*\w+)\s*/\s*([\d.]+\s*\w+),\s*(\d+)%,\s*([\d.]+\s*\w+/s),\s*ETA\s+(\S+)', line)
+            m = re.search(r'Transferred:\s+([\d.]+\s*\w+)\s*/\s*([\d.]+\s*\w+),\s*(\d+)%(?:,\s*([\d.]+\s*\w+/s))?(?:,\s*ETA\s+(\S+))?', line)
             if m:
-                line_text = f"  UPLOAD: {m.group(1)} / {m.group(2)} ({m.group(3)}%) @ {m.group(4)} ETA {m.group(5)}"
+                line_text = f"  UPLOAD: {pbar(int(m.group(3)))} {m.group(1)} / {m.group(2)}"
+                if m.group(4):
+                    line_text += f" @ {m.group(4)}"
+                if m.group(5):
+                    line_text += f" ETA {m.group(5)}"
                 if line_text != last_line:
                     log(line_text)
                     last_line = line_text

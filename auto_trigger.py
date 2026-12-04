@@ -50,6 +50,20 @@ def disable_cron():
         except Exception as e:
             print('  Cannot write marker: %s' % e, flush=True)
 
+
+    # AUTO-OFF: kaam pura / stop - trigger ko 0 override kar do,
+    # taaki agli saari runs no-op ho jayen (yahi asal "cron stop" hai)
+    try:
+        t = {}
+        if os.path.exists('trigger_status.json'):
+            t = json.load(open('trigger_status.json'))
+        t['trigger'] = 0
+        with open('trigger_status.json', 'w') as tf:
+            json.dump(t, tf, indent=2)
+        print('  Trigger status set to 0 (OFF)', flush=True)
+    except Exception as e:
+        print('  Trigger status update failed: %s' % e, flush=True)
+
     if not os.path.exists(WORKFLOW_FILE):
         print('  Workflow file missing - cannot disable cron', flush=True)
         return
@@ -69,7 +83,7 @@ def disable_cron():
             f.write(new_content)
         print('  Removed cron schedule from workflow', flush=True)
 
-    subprocess.run(['git', 'add', WORKFLOW_FILE, DONE_MARKER], check=False, capture_output=True)
+    subprocess.run(['git', 'add', WORKFLOW_FILE, DONE_MARKER, 'trigger_status.json'], check=False, capture_output=True)
     r = subprocess.run(
         ['git', 'commit', '-m', 'auto stop: transfer complete, cron disabled [skip ci]'],
         capture_output=True, text=True)
@@ -81,6 +95,22 @@ def disable_cron():
     else:
         print('  Stopped locally, push failed - retry on next run', flush=True)
 
+
+
+# ---------- TRIGGER STATUS CHECK (sabse pehle - har run mein) ----------
+# trigger_status.json hi master switch hai:
+#   trigger = 1 -> ON  (system chalega)
+#   trigger = 0 -> OFF (auto-trigger yahi ruk jayega - force stop bhi yahi se hota hai)
+def trigger_is_on():
+    try:
+        t = json.load(open('trigger_status.json'))
+        return int(t.get('trigger', 1)) == 1
+    except Exception:
+        return True  # file na mile / padh na paye to purana behaviour (ON)
+
+if not trigger_is_on():
+    print('TRIGGER OFF (trigger_status.json mein trigger=0) - auto-trigger skipped, koi nayi run nahi lagegi', flush=True)
+    sys.exit(0)
 
 # ---------- load state ----------
 try:

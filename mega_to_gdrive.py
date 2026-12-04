@@ -35,6 +35,17 @@ def fmt_size(b):
     return f"{b:.1f} PB"
 
 
+
+def pbar(pct, width=20):
+    """Text progress bar for the Actions log, e.g. [########............] 40%"""
+    try:
+        pct = max(0.0, min(100.0, float(pct)))
+    except Exception:
+        pct = 0.0
+    filled = int(pct * width / 100)
+    return "[" + "#" * filled + "." * (width - filled) + "] " + f"{pct:.0f}%"
+
+
 def parse_size_num(val, unit):
     units = {"B": 1, "KiB": 1024, "MiB": 1024**2, "GiB": 1024**3, "TiB": 1024**4}
     return float(val) * units.get(unit, 1)
@@ -145,6 +156,22 @@ def download_file(url, timeout=600, quota_used=0, quota_max=0, total_size=0):
     last_line = ""
     start = time.time()
 
+    # FIX (pipe deadlock): megadl ke stdout ko lagatar padhte raho.
+    # Bina padhe pipe ka 64KB buffer bhar jata hai, megadl write par block
+    # hokar atak jata tha aur 600s timeout par kill hota tha - aur asal
+    # error bhi kabhi dikhta nahi tha kyunki output list khaali rehti thi.
+    def _drain_stdout():
+        try:
+            for _line in process.stdout:
+                output.append(_line)
+                if len(output) > 200:
+                    del output[:100]
+        except Exception:
+            pass
+
+    drain_thread = threading.Thread(target=_drain_stdout, daemon=True)
+    drain_thread.start()
+
     def monitor():
         nonlocal last_line
         while process.poll() is None:
@@ -156,7 +183,7 @@ def download_file(url, timeout=600, quota_used=0, quota_max=0, total_size=0):
                     speed = cur_size / elapsed if elapsed > 0 else 0
                     if total_size > 0:
                         pct = min(100.0, cur_size * 100 / total_size)
-                        line_text = f"   DOWNLOAD: {fmt_size(cur_size)} / {fmt_size(total_size)} ({pct:.0f}%) @ {fmt_size(speed)}/s | Quota: {fmt_size(quota_used + cur_size)}/{fmt_size(quota_max)}"
+                        line_text = f"   DOWNLOAD: {pbar(pct)} {fmt_size(cur_size)} / {fmt_size(total_size)} @ {fmt_size(speed)}/s | Quota: {fmt_size(quota_used + cur_size)}/{fmt_size(quota_max)}"
                     else:
                         line_text = f"   DOWNLOAD: {fmt_size(cur_size)} downloaded @ {fmt_size(speed)}/s | Quota: {fmt_size(quota_used + cur_size)}/{fmt_size(quota_max)}"
                     if line_text != last_line:
@@ -230,13 +257,25 @@ def upload_file(filepath, folder_name, quota_used=0, quota_max=0):
     collected = []
 
     def reader():
+        # FIX (live upload view): rclone ki stats line kabhi kabhi sirf \r
+        # par khatm hoti hai (bina \n ke) - readline() us par upload ke ant
+        # tak atka rehta tha, isliye live MB/% kabhi dikhta hi nahi tha.
+        # Ab stream ko tukdo mein padh kar \r aur \n dono par kaat-te hain.
         nonlocal collected
+        buf = ""
         try:
             while True:
-                line = process.stderr.readline()
-                if not line:
+                ch = process.stderr.read(1)
+                if not ch:
                     break
-                collected.append(line)
+                if ch in ("\r", "\n"):
+                    if buf.strip():
+                        collected.append(buf)
+                    buf = ""
+                else:
+                    buf += ch
+            if buf.strip():
+                collected.append(buf)
         except:
             pass
 
@@ -254,13 +293,21 @@ def upload_file(filepath, folder_name, quota_used=0, quota_max=0):
                 if not line:
                     continue
                 # Try parsing rclone stats line: "Transferred:   1.2 GiB / 2.8 GiB, 43%, 34.5 MiB/s, ETA 45s"
-                m = re.search(r'Transferred:\s+([\d.]+\s*\w+)\s*/\s*([\d.]+\s*\w+),\s*(\d+)%,\s*([\d.]+\s*\w+/s),\s*ETA\s+(\S+)', line)
+                m = re.search(r'Transferred:\s+([\d.]+\s*\w+)\s*/\s*([\d.]+\s*\w+),\s*(\d+)%(?:,\s*([\d.]+\s*\w+/s))?(?:,\s*ETA\s+(\S+))?', line)
                 if m:
-                    line_text = f"   UPLOAD: {m.group(1)} / {m.group(2)} ({m.group(3)}%) @ {m.group(4)} ETA {m.group(5)}"
+                    line_text = f"   UPLOAD: {pbar(int(m.group(3)))} {m.group(1)} / {m.group(2)}"
+                    if m.group(4):
+                        line_text += f" @ {m.group(4)}"
+                    if m.group(5):
+                        line_text += f" ETA {m.group(5)}"
                     if line_text != last_line:
                         log(line_text)
                         last_line = line_text
                         last_real_stats = now
+                    continue
+                if "Transferred:" in line and "%" in line:
+                    log(f"   UPLOAD: {line}")
+                    last_real_stats = now
                     continue
             # Honest heartbeat only: never fabricate MB/% (fake estimates mislead).
             # Real numbers come from rclone --stats lines above.
@@ -655,6 +702,16 @@ def main():
                 log(f"  Upload failed: {str(e)[:200]}")
                 shutil.rmtree(TEMP_DIR, ignore_errors=True)
                 continue
+
+            # FIX: upload ke baad Drive par asal jaanch - sahi size ke saath
+            # file pahunchi tabhi "uploaded" maano, warna agli run mein retry.
+            # (verify_upload pehle bana hua tha lekin kabhi call nahi hota tha.)
+            if not verify_upload(uploaded_name, actual_size, active_folder):
+                log(f"  VERIFY FAILED: \"{uploaded_name}\" Drive par sahi size mein nahi mili - uploaded NAHI mana gaya, agli run mein dobara koshish hogi")
+                print(f"::error::verify failed after upload: {uploaded_name}", flush=True)
+                shutil.rmtree(TEMP_DIR, ignore_errors=True)
+                continue
+            log(f"  Verified on Drive: \"{uploaded_name}\" ({fmt_size(actual_size)})")
 
             quota_used += file_size
 
