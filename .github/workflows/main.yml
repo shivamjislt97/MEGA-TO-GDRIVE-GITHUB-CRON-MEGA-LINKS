@@ -72,6 +72,19 @@ jobs:
           echo "trigger_on=$TRIGGER_ON" >> "$GITHUB_OUTPUT"
           echo "Trigger ON: $TRIGGER_ON (trigger_status.json)"
 
+      - name: Auto-off - disable workflow when trigger is OFF
+        if: steps.guard.outputs.trigger_on != 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GH_PAT }}
+        run: |
+          echo "Trigger OFF hai - cron band karne ke liye workflow khud ko disable kar raha hai"
+          curl -s -X PUT \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            -H "X-GitHub-Api-Version: 2022-11-28" \
+            "https://api.github.com/repos/${{ github.repository }}/actions/workflows/main.yml/disable" || true
+          echo "Workflow disabled - ab koi scheduled run nahi aayega. Wapas ON karne ke liye setup website se reset karo (website trigger=1 ke saath workflow enable bhi kar degi)."
+
       - name: Set up Python
         if: steps.guard.outputs.trigger_on == 'true' && steps.guard.outputs.all_done != 'true'
         uses: actions/setup-python@v5
@@ -162,6 +175,8 @@ jobs:
 
       - name: Sync trigger status (auto-off when complete)
         if: always()
+        env:
+          GH_TOKEN: ${{ secrets.GH_PAT }}
         run: |
           DONE=$(python - <<'PYEOF2'
           import json, os
@@ -205,6 +220,12 @@ jobs:
               git pull --rebase origin main || true
               git push || echo "trigger push failed (non-fatal)"
             fi
+            curl -s -X PUT \
+              -H "Authorization: Bearer $GH_TOKEN" \
+              -H "Accept: application/vnd.github+json" \
+              -H "X-GitHub-Api-Version: 2022-11-28" \
+              "https://api.github.com/repos/${{ github.repository }}/actions/workflows/main.yml/disable" || true
+            echo "Workflow disabled (auto-off) - cron ab band hai, koi scheduled run nahi aayega"
           else
             echo "Transfers not complete yet - trigger unchanged"
           fi
