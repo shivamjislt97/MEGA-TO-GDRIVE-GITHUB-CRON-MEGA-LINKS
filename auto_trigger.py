@@ -39,62 +39,12 @@ def cron_removed(content):
     return not re.search(r"^\s*schedule:\s*$", content, re.M)
 
 
-def disable_cron():
-    """Write done-marker, strip the cron schedule and push so the workflow
-    stops triggering by itself once the transfer is complete."""
-    if not os.path.exists(DONE_MARKER):
-        try:
-            with open(DONE_MARKER, 'w') as f:
-                f.write('Transfer complete. Scheduled auto-trigger disabled.\n')
-            print('  Wrote done marker', flush=True)
-        except Exception as e:
-            print('  Cannot write marker: %s' % e, flush=True)
-
-
-    # AUTO-OFF: kaam pura / stop - trigger ko 0 override kar do,
-    # taaki agli saari runs no-op ho jayen (yahi asal "cron stop" hai)
-    try:
-        t = {}
-        if os.path.exists('trigger_status.json'):
-            t = json.load(open('trigger_status.json'))
-        t['trigger'] = 0
-        with open('trigger_status.json', 'w') as tf:
-            json.dump(t, tf, indent=2)
-        print('  Trigger status set to 0 (OFF)', flush=True)
-    except Exception as e:
-        print('  Trigger status update failed: %s' % e, flush=True)
-
-    if not os.path.exists(WORKFLOW_FILE):
-        print('  Workflow file missing - cannot disable cron', flush=True)
-        return
-
-    with open(WORKFLOW_FILE) as f:
-        content = f.read()
-
-    if cron_removed(content):
-        print('  Cron schedule already removed', flush=True)
-    else:
-        new_content, n = re.subn(
-            r"\n\s*schedule:\n\s*- cron: '[^']*'\n?", '\n', content, count=1)
-        if n == 0:
-            print('  Could not remove schedule from workflow', flush=True)
-            return
-        with open(WORKFLOW_FILE, 'w') as f:
-            f.write(new_content)
-        print('  Removed cron schedule from workflow', flush=True)
-
-    subprocess.run(['git', 'add', WORKFLOW_FILE, DONE_MARKER, 'trigger_status.json'], check=False, capture_output=True)
-    r = subprocess.run(
-        ['git', 'commit', '-m', 'auto stop: transfer complete, cron disabled [skip ci]'],
-        capture_output=True, text=True)
-    if r.returncode != 0:
-        print('  Commit note: ' + (r.stderr or r.stdout or '').strip(), flush=True)
-
-    if push_with_pat():
-        print('  AUTO-STOP COMPLETE: cron disabled and pushed to main', flush=True)
-    else:
-        print('  Stopped locally, push failed - retry on next run', flush=True)
-
+def stay_on():
+    """AUTO-ON by default: the system never turns itself off.
+    No done-marker, no trigger=0, no cron removal - the workflow keeps
+    firing every 15 min and picks up new links whenever they arrive.
+    Only a manual trigger=0 (force stop) turns it off."""
+    print('  AUTO-ON: staying ON - trigger kept at 1, cron kept', flush=True)
 
 
 # ---------- TRIGGER STATUS CHECK (sabse pehle - har run mein) ----------
@@ -125,7 +75,7 @@ done_marker = os.path.exists(DONE_MARKER)
 # ---------- Early exit: MEGA_LINKS not configured ----------
 if not mega_links_configured():
     print('  MEGA_LINKS secret not set or empty - disabling cron', flush=True)
-    disable_cron()
+    stay_on()
     sys.exit(0)
 
 # ---------- progress tracking (persisted inside completed_links.json so it
@@ -208,14 +158,14 @@ else:
 # ---------- stop if stalled (no new uploads for N runs) ----------
 max_runs = MAX_NO_PROGRESS_RUNS if uploaded_count > 0 else 5
 if not done_marker and remaining > 0 and no_progress_count >= max_runs:
-    print('STOPPED: No progress for %d runs (%d uploaded total). Check rclone/RCLONE_CONF/GDrive connectivity.' % (
+    print('STALLED: No progress for %d runs (%d uploaded total). Staying ON - cron will retry. Check rclone/RCLONE_CONF/GDrive connectivity.' % (
         no_progress_count, uploaded_count), flush=True)
-    disable_cron()
+    stay_on()
     sys.exit(0)
 
 # ---------- decision ----------
 if done_marker:
-    disable_cron()
+    stay_on()
 elif remaining > 0:
     max_attempts = 3
     for attempt in range(max_attempts):
@@ -232,10 +182,10 @@ elif remaining > 0:
         print('All trigger attempts failed', flush=True)
         sys.exit(1)
 elif folders and all_done:
-    print('All transfers complete - stopping', flush=True)
-    disable_cron()
+    print('All transfers complete - staying ON for new links', flush=True)
+    stay_on()
 elif not folders:
     print('No folders configured yet - schedule kept for retry', flush=True)
 else:
-    print('No pending work - stopping', flush=True)
-    disable_cron()
+    print('No pending work - staying ON', flush=True)
+    stay_on()
