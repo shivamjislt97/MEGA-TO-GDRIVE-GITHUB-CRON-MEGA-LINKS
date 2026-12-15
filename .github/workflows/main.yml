@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       reset:
-        description: 'Reset progress - purani state archive karke fresh start (data delete NAHI hota)'
+        description: 'Reset progress - purani state DELETE karke fresh start (completed_links.json + chunks_history.json delete ho jayenge, program inhe read nahi karega)'
         type: boolean
         default: false
   schedule:
@@ -231,33 +231,20 @@ jobs:
         with:
           persist-credentials: true
 
-      - name: Archive state and reset progress
+      - name: Delete state files and reset progress
         run: |
           python - <<'PYEOF'
-          import json, os, shutil, datetime
-          today = datetime.date.today().isoformat()
-          def archive_name(path):
-              stem = path[:-5] if path.endswith('.json') else path
-              base = f"{stem}_archive_{today}.json"
-              if not os.path.exists(base):
-                  return base
-              i = 2
-              while os.path.exists(f"{stem}_archive_{today}_{i}.json"):
-                  i += 1
-              return f"{stem}_archive_{today}_{i}.json"
-          fresh = {
-              'completed_links.json': {"folders": {}, "completed": [], "current_folder": None,
-                  "oversized": {"total": 0, "done": 0, "status": "completed", "items": []}},
-              'chunks_history.json': {"videos": []},
-          }
-          for path, empty in fresh.items():
+          import json, os
+          # State files are DELETED (not archived, not rewritten fresh):
+          # both state loaders treat a missing file as empty state, so on
+          # the next transfer run the program never reads the old progress
+          # and starts from the first folder again.
+          for path in ('completed_links.json', 'chunks_history.json'):
               if os.path.exists(path):
-                  dest = archive_name(path)
-                  shutil.copyfile(path, dest)
-                  print(f"archived {path} -> {dest}")
-              with open(path, 'w') as f:
-                  json.dump(empty, f, indent=2)
-              print(f"fresh state written: {path}")
+                  os.remove(path)
+                  print(f"deleted {path}")
+              else:
+                  print(f"{path} already absent")
           if os.path.exists('.transfer-done'):
               os.remove('.transfer-done')
               print("removed .transfer-done marker")
@@ -273,9 +260,9 @@ jobs:
           git config user.email "github-actions[bot]@users.noreply.github.com"
           git add -A
           if ! git diff --staged --quiet; then
-            git commit -m "Reset progress: state archived, fresh start [skip ci]"
+            git commit -m "Reset progress: state files deleted, fresh start [skip ci]"
             git push
-            echo "Reset complete - archive safe hai, kuch delete nahi hua."
+            echo "Reset complete - completed_links.json + chunks_history.json deleted, agla run fresh state se shuru hoga."
           else
             echo "Nothing changed."
           fi
