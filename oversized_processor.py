@@ -506,7 +506,11 @@ def upload_to_gdrive(filepath, target_folder):
          "--buffer-size=128M",
          "--tpslimit=10",
          "--tpslimit-burst=10",
-         "--stats=3s", "--stats-one-line"]
+         # --stats-log-level NOTICE is REQUIRED: rclone stats default to
+         # INFO level, filtered out at the default NOTICE log level -
+         # without this flag NO stats lines are ever printed (verified
+         # locally with rclone v1.76.1), so upload progress never showed.
+         "--stats=3s", "--stats-one-line", "--stats-log-level", "NOTICE"]
     if shutil.which("stdbuf"):
         # Unbuffered stderr so rclone --stats lines arrive in real time
         rclone_cmd = ["stdbuf", "-o0", "-e0"] + rclone_cmd
@@ -522,22 +526,29 @@ def upload_to_gdrive(filepath, target_folder):
     last_real_stats = 0.0
     start_time = time.time()
     last_line = ""
-    while reader.is_alive():
+    while reader.is_alive() or collected:
         now = time.time()
         elapsed = now - start_time
-        if collected:
+        while collected:
             line = collected.pop(0).strip().replace("\r", "")
             if not line:
                 continue
             err_tail.append(line[-300:])
             if len(err_tail) > 5:
                 err_tail.pop(0)
-            m = re.search(r'Transferred:\s+([\d.]+\s*\w+)\s*/\s*([\d.]+\s*\w+),\s*(\d+)%(?:,\s*([\d.]+\s*\w+/s))?(?:,\s*ETA\s+(\S+))?', line)
+            # Parse rclone stats in EITHER format:
+            #  one-line (actual, with --stats-log-level NOTICE):
+            #    "2026/12/15 14:30:22 NOTICE:   256.0 MiB / 805.5 MiB, 32%, 42.7 MiB/s, ETA 13s"
+            #    (NO "Transferred:" prefix in this format - the old regex
+            #     required it, so it could never match)
+            #  multi-line: "Transferred:   1.2 GiB / 2.8 GiB, 43%, 34.5 MiB/s, ETA 45s"
+            # Size units required so count lines ("2 / 2, 100%") are ignored.
+            m = re.search(r'([\d.]+\s*(?:KiB|MiB|GiB|TiB|B))\s*/\s*([\d.]+\s*(?:KiB|MiB|GiB|TiB|B))\s*,\s*(\d+)%(?:,\s*([\d.]+\s*\w+/s))?(?:,\s*ETA\s+(\S+))?', line)
             if m:
                 line_text = f"  UPLOAD: {pbar(int(m.group(3)))} {m.group(1)} / {m.group(2)}"
                 if m.group(4):
                     line_text += f" @ {m.group(4)}"
-                if m.group(5):
+                if m.group(5) and m.group(5) != "-":
                     line_text += f" ETA {m.group(5)}"
                 if line_text != last_line:
                     log(line_text)

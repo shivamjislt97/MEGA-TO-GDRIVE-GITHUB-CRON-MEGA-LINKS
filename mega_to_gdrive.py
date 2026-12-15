@@ -245,7 +245,12 @@ def upload_file(filepath, folder_name, quota_used=0, quota_max=0):
             "--no-check-dest",
             "--tpslimit=10",
             "--tpslimit-burst=10",
-            "--stats=3s", "--stats-one-line",
+            # --stats-log-level NOTICE is REQUIRED: rclone stats default to
+            # INFO level, which is filtered out at the default NOTICE log
+            # level - without this flag NO stats lines are ever printed
+            # (verified locally with rclone v1.76.1), so upload progress
+            # never appeared in the logs, only the heartbeat did.
+            "--stats=3s", "--stats-one-line", "--stats-log-level", "NOTICE",
         ],
         stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
         text=True, bufsize=1
@@ -285,27 +290,34 @@ def upload_file(filepath, folder_name, quota_used=0, quota_max=0):
     start_time = time.time()
 
     try:
-        while thread.is_alive():
+        while thread.is_alive() or collected:
             now = time.time()
             elapsed = now - start_time
-            if collected:
+            while collected:
                 line = collected.pop(0).strip().replace("\r", "")
                 if not line:
                     continue
-                # Try parsing rclone stats line: "Transferred:   1.2 GiB / 2.8 GiB, 43%, 34.5 MiB/s, ETA 45s"
-                m = re.search(r'Transferred:\s+([\d.]+\s*\w+)\s*/\s*([\d.]+\s*\w+),\s*(\d+)%(?:,\s*([\d.]+\s*\w+/s))?(?:,\s*ETA\s+(\S+))?', line)
+                # Parse rclone stats in EITHER format:
+                #  one-line (actual, with --stats-log-level NOTICE):
+                #    "2026/12/15 14:30:22 NOTICE:   256.0 MiB / 805.5 MiB, 32%, 42.7 MiB/s, ETA 13s"
+                #    (note: NO "Transferred:" prefix in this format - the old
+                #     regex required it, so it could never match)
+                #  multi-line: "Transferred:   1.2 GiB / 2.8 GiB, 43%, 34.5 MiB/s, ETA 45s"
+                # Size units are required in the match so count lines like
+                # "Transferred: 2 / 2, 100%" or "Checks: 4 / 4, 100%" are ignored.
+                m = re.search(r'([\d.]+\s*(?:KiB|MiB|GiB|TiB|B))\s*/\s*([\d.]+\s*(?:KiB|MiB|GiB|TiB|B))\s*,\s*(\d+)%(?:,\s*([\d.]+\s*\w+/s))?(?:,\s*ETA\s+(\S+))?', line)
                 if m:
                     line_text = f"   UPLOAD: {pbar(int(m.group(3)))} {m.group(1)} / {m.group(2)}"
                     if m.group(4):
                         line_text += f" @ {m.group(4)}"
-                    if m.group(5):
+                    if m.group(5) and m.group(5) != "-":
                         line_text += f" ETA {m.group(5)}"
                     if line_text != last_line:
                         log(line_text)
                         last_line = line_text
                         last_real_stats = now
                     continue
-                if "Transferred:" in line and "%" in line:
+                if "Transferred:" in line and "%" in line and any(u in line for u in ("KiB", "MiB", "GiB", "TiB")):
                     log(f"   UPLOAD: {line}")
                     last_real_stats = now
                     continue
