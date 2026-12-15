@@ -724,6 +724,23 @@ range_iv = iv_nonce + f"{counter:016x}"
 
 AES is a symmetric block cipher: the same secret key is used for encryption and decryption. AES-128 uses a 16-byte (128-bit) key and works on 16-byte blocks in 10 rounds (SubBytes, ShiftRows, MixColumns, AddRoundKey).
 
+**Rijndael algorithm:** AES is based on the **Rijndael** cipher, designed by Belgian cryptographers Joan Daemen and Vincent Rijmen (the name "Rijndael" combines their surnames: **Rij**men + **Dae**men). NIST selected Rijndael in 2001 as the Advanced Encryption Standard (FIPS 197). The original Rijndael supports variable block and key sizes (128/160/192/224/256 bits); AES fixes the block size at 128 bits and allows 128, 192 or 256-bit keys. This project uses the AES-128 variant: 128-bit block, 128-bit key, 10 rounds.
+
+**Rijndael / AES-128 working, step by step:**
+
+1. **State formation:** The 16-byte input block is arranged as a 4x4 byte matrix called the *state* (filled column by column).
+2. **Key expansion:** The 128-bit key is expanded into 11 round keys (one per round, plus the initial one) using RotWord, SubWord (S-box substitution) and round constants (Rcon).
+3. **Initial AddRoundKey:** The state is XORed with round key 0.
+4. **Rounds 1-9:** Each round applies four transformations:
+   - **SubBytes:** every byte is replaced through the AES S-box (non-linear substitution, based on GF(2^8) inverse + affine transform).
+   - **ShiftRows:** row 0 stays, row 1 shifts left by 1, row 2 by 2, row 3 by 3 bytes.
+   - **MixColumns:** each column is multiplied by a fixed matrix in GF(2^8), spreading every byte's influence across the column.
+   - **AddRoundKey:** the state is XORed with that round's key.
+5. **Final round 10:** SubBytes, ShiftRows and AddRoundKey only (no MixColumns).
+6. **Output:** The final state, read column by column, is the 16-byte ciphertext block.
+
+In this project the Rijndael/AES-128 block encryption is used inside CTR mode: the block being encrypted is the counter block (nonce || counter), producing the keystream that is XORed with the file data, as explained below.
+
 **How CTR (Counter) mode works**
 
 CTR mode turns the AES block cipher into a stream cipher. AES does not encrypt the file data directly; instead it encrypts a counter value to generate a pseudo-random keystream, and that keystream is XORed with the data:
