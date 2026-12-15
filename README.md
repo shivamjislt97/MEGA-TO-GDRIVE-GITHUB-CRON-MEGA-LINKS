@@ -714,6 +714,59 @@ counter = start_byte // 16           (each AES block = 16 bytes)
 range_iv = iv_nonce + f"{counter:016x}"
 ```
 
+### AES-128-CTR: Algorithm and Working
+
+**Which algorithm is used?**
+
+- **File data:** `AES-128-CTR` (Advanced Encryption Standard, 128-bit key, Counter mode)
+- **File metadata / attributes (filename etc.):** `AES-128-CBC` with zero IV and no padding
+- **Implementation in this project:** OpenSSL command line — `openssl enc -d -aes-128-ctr` for file chunks and `openssl enc -d -aes-128-cbc` for metadata (`oversized_processor.py`)
+
+AES is a symmetric block cipher: the same secret key is used for encryption and decryption. AES-128 uses a 16-byte (128-bit) key and works on 16-byte blocks in 10 rounds (SubBytes, ShiftRows, MixColumns, AddRoundKey).
+
+**How CTR (Counter) mode works**
+
+CTR mode turns the AES block cipher into a stream cipher. AES does not encrypt the file data directly; instead it encrypts a counter value to generate a pseudo-random keystream, and that keystream is XORed with the data:
+
+```
+Encryption (done by MEGA when the file was uploaded):
+
+  counter block  = nonce (8 bytes, k3) || counter (8 bytes, starts at 0)
+  keystream      = AES-128-Encrypt(counter block, key)
+  ciphertext     = plaintext XOR keystream
+  counter        = counter + 1   (for every next 16-byte block)
+
+Decryption (done by this project, same operation):
+
+  keystream      = AES-128-Encrypt(counter block, key)
+  plaintext      = ciphertext XOR keystream
+```
+
+Because XOR is its own inverse (`A XOR B XOR B = A`), encryption and decryption in CTR mode are the identical operation — only the AES **encryption** direction is ever used, never AES decryption. That is why the same `openssl enc -d -aes-128-ctr` command correctly recovers the original file.
+
+**Why CTR mode matters for this project (random access)**
+
+In CTR mode every 16-byte block is independent: block *n* only needs counter value *n*. So a chunk starting at any byte offset can be decrypted directly, without decrypting all previous data:
+
+```
+counter  = start_byte // 16
+range_iv = nonce + counter   (see Range IV above)
+```
+
+This is exactly what makes the oversized processor possible: a >5 GB file is downloaded in 4.5 GB byte ranges across multiple GitHub Actions runs (MEGA's ~5 GB/day quota), and each encrypted range is decrypted independently with its own adjusted IV, then SHA256-verified, concatenated and ffprobe-checked before upload to Google Drive.
+
+**Step-by-step working in this project**
+
+1. Parse the MEGA public URL and extract the file ID and the 32-byte key material after `#`.
+2. Derive the 16-byte AES key by half-XOR (`k1^k3` + `k2^k4`) and take `k3` as the 8-byte nonce.
+3. Decrypt the filename metadata with AES-128-CBC (zero IV, `-nopad`).
+4. For each chunk, download the raw encrypted bytes from the MEGA CDN with an HTTP `Range:` header.
+5. Build the chunk IV: `nonce || (start_byte // 16)` as a 16-byte counter block.
+6. Decrypt with `openssl enc -d -aes-128-ctr -K <key_hex> -iv <iv_hex>`.
+7. Verify chunk size and SHA256, concatenate all chunks, run the ffprobe gate, then upload the plain file to Google Drive via rclone.
+
+Note: CTR mode provides confidentiality only, not integrity — that is why this project separately verifies every chunk with SHA256 and validates the final file with ffprobe.
+
 ### Historical Fix: XOR Grouping
 
 In the first version, the key was incorrectly derived as `k1 XOR k2` + `k3 XOR k4` (adjacent quarter XOR). The correct MEGA derivation is `k1 XOR k3` + `k2 XOR k4` (half-over-half XOR). This was fixed in `PROCESSOR_VERSION = 2`, and the version migration system ensures old (corrupt) chunks are automatically deleted and re-downloaded.
