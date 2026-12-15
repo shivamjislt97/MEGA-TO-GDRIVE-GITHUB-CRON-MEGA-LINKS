@@ -490,6 +490,21 @@ def _read_stderr_thread(proc, lines_list):
         pass
 
 
+def _stats_size_to_bytes(s):
+    m = re.match(r"([\d.]+)\s*(KiB|MiB|GiB|TiB|B)$", (s or "").strip())
+    if not m:
+        return 0
+    mult = {"B": 1, "KiB": 1024, "MiB": 1024 ** 2, "GiB": 1024 ** 3, "TiB": 1024 ** 4}
+    return int(float(m.group(1)) * mult[m.group(2)])
+
+
+def _fmt_eta(seconds):
+    seconds = int(round(seconds))
+    if seconds < 60:
+        return f"{seconds}s"
+    return f"{seconds // 60}m{seconds % 60}s"
+
+
 def upload_to_gdrive(filepath, target_folder):
     target = f"{GDRIVE_REMOTE}:{BASE_FOLDER}/{target_folder}/"
     try:
@@ -526,6 +541,9 @@ def upload_to_gdrive(filepath, target_folder):
     last_real_stats = 0.0
     start_time = time.time()
     last_line = ""
+    retry_offset = 0
+    prev_total = None
+    prev_transferred = 0
     while reader.is_alive() or collected:
         now = time.time()
         elapsed = now - start_time
@@ -545,11 +563,29 @@ def upload_to_gdrive(filepath, target_folder):
             # Size units required so count lines ("2 / 2, 100%") are ignored.
             m = re.search(r'([\d.]+\s*(?:KiB|MiB|GiB|TiB|B))\s*/\s*([\d.]+\s*(?:KiB|MiB|GiB|TiB|B))\s*,\s*(\d+)%(?:,\s*([\d.]+\s*\w+/s))?(?:,\s*ETA\s+(\S+))?', line)
             if m:
-                line_text = f"  UPLOAD: {pbar(int(m.group(3)))} {m.group(1)} / {m.group(2)}"
+                transferred = _stats_size_to_bytes(m.group(1))
+                total_seen = _stats_size_to_bytes(m.group(2))
+                # rclone stats are CUMULATIVE across retries: when an
+                # attempt fails near the end (e.g. at 98%) and rclone
+                # restarts the file, total_seen jumps by the failed
+                # attempt's bytes (6.293 -> 10.106 -> 18.668 GiB for a
+                # 6.3 GiB file) while transferred keeps counting up.
+                # Show only THIS attempt instead: total is always the
+                # actual file size, transferred is attempt-local bytes.
+                if prev_total is not None and total_seen > prev_total + 1024 * 1024:
+                    retry_offset = prev_transferred
+                prev_total = total_seen
+                prev_transferred = transferred
+                local_done = max(0, min(transferred - retry_offset, file_size))
+                pct = round(local_done * 100 / file_size) if file_size else 0
+                line_text = f"  UPLOAD: {pbar(pct)} {fmt_size(local_done)} / {fmt_size(file_size)}"
                 if m.group(4):
                     line_text += f" @ {m.group(4)}"
-                if m.group(5) and m.group(5) != "-":
-                    line_text += f" ETA {m.group(5)}"
+                    spd = _stats_size_to_bytes(m.group(4).replace("/s", ""))
+                    if spd > 0 and local_done < file_size:
+                        line_text += f" ETA {_fmt_eta((file_size - local_done) / spd)}"
+                if local_done >= file_size and " ETA " not in line_text:
+                    line_text += " ETA 0s"
                 if line_text != last_line:
                     log(line_text)
                     last_line = line_text
