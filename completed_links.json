@@ -2,8 +2,8 @@
   "folders": {
     "Elsa jean": {
       "total": 1,
-      "done": 0,
-      "status": "active"
+      "done": 1,
+      "status": "completed"
     }
   },
   "completed": [
@@ -12,12 +12,12 @@
       "filename": "Manuel_Ferrara_coach_1080p_faceswapped_161226_223138.mp4",
       "size": 6392691553,
       "target_folder": "Elsa jean",
-      "completed_at": "2026-12-20T14:29:35Z",
-      "status": "unupload",
+      "completed_at": "2026-12-20T15:30:39Z",
+      "status": "uploaded",
       "oversized": true
     }
   ],
-  "current_folder": "Elsa jean",
+  "current_folder": null,
   "oversized": {
     "total": 0,
     "done": 0,
