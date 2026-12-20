@@ -23,11 +23,13 @@
           "start_byte": 5261334928,
           "end_byte": 6392691552,
           "expected_size": 1131356625,
-          "status": "pending",
-          "artifact_name": "ck_avxgmd5a_02"
+          "status": "done",
+          "artifact_name": "ck_avxgmd5a_02",
+          "actual_size": 1131356625,
+          "sha256": "981450d1c50f0bfb8adeb21d8b06366474d6b8db01be7b1d212825af46278a6f"
         }
       ],
-      "status": "downloading",
+      "status": "concat_ready",
       "gdrive_status": "pending"
     }
   ],
